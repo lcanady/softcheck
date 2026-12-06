@@ -1,0 +1,8 @@
+@@ Example softcode package: Greeter & Dice Roller
+@create Greeter
+@set Greeter=SAFE
+
+&FN_FORMAT Greeter=[ansi(hc,>>>)] %0
+&CMD_GREET Greeter=$greet *:@pemit %#=[u(me/FN_FORMAT,Hello\, %0!)]
+&CMD_WAVE Greeter=$wave:@emit %N waves cheerfully.
+&CMD_ROLL Greeter=$roll *d*:@pemit %#=You rolled [add(rand(%1),1)] (1d%1).

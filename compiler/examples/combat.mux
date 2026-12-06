@@ -1,0 +1,35 @@
+@@ Simple Softcode Combat System
+@create CombatSystem
+@set CombatSystem=SAFE
+
+@@ FN_DAMAGE(atk, def) -> max(1, atk - def)
+&FN_DAMAGE CombatSystem=[max(1,sub(%0,%1))]
+
+@@ $attack <target>
+&CMD_ATTACK CombatSystem=$attack *:\
+  [setq(t,pmatch(%0))]\
+  [ifelse(strmatch(r(t),#-1*),\
+    [pemit(%#,No such target: %0)],\
+    [setq(d,u(me/FN_DAMAGE,default(%#/ATK,5),default(r(t)/DEF,2)))]\
+    [setq(h,default(r(t)/HP,20))]\
+    [setq(n,max(0,sub(r(h),r(d))))]\
+    [null(set(r(t),HP:[r(n)]))]\
+    [emit(%N strikes [name(r(t))] for [r(d)] damage! HP: [r(n)])]\
+    [if(lte(r(n),0),emit([name(r(t))] has been defeated!))]\
+  )]
+
+@@ $heal <target>
+&CMD_HEAL CombatSystem=$heal *:\
+  [setq(t,pmatch(%0))]\
+  [ifelse(strmatch(r(t),#-1*),\
+    [pemit(%#,No such target: %0)],\
+    [setq(m,default(r(t)/MAXHP,20))]\
+    [setq(h,default(r(t)/HP,20))]\
+    [setq(n,min(r(m),add(r(h),5)))]\
+    [null(set(r(t),HP:[r(n)]))]\
+    [emit(%N heals [name(r(t))] to [r(n)]/[r(m)] HP.)]\
+  )]
+
+@@ $combat status
+&CMD_STATUS CombatSystem=$combat status:\
+  @pemit %#=HP: [default(%#/HP,20)]/[default(%#/MAXHP,20)] | ATK: [default(%#/ATK,5)] | DEF: [default(%#/DEF,2)]

@@ -1,0 +1,28 @@
+{
+  "$schema": "https://agentic-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "softcheck",
+  "version": "0.1.0",
+  "description": "TinyMUX/PennMUSH softcode compiler, linter, .mux converter, and Mocha-style BDD unit test harness.",
+  "license": "MIT",
+  "keywords": [
+    "mushcode",
+    "softcode",
+    "tinymux",
+    "pennmush",
+    "ursamu",
+    "linter",
+    "compiler",
+    "testing"
+  ],
+  "extensions": {
+    "dev.antigravity": {
+      "displayName": "Softcheck",
+      "logo": "assets/logo.svg",
+      "suggestedPrompts": [
+        "Lint and validate my .mux or .mush softcode files",
+        "Write Mocha-style BDD unit tests with command fixtures for my softcode",
+        "Convert PennMUSH/GMCCG .txt scripts into clean .mux bundles"
+      ]
+    }
+  }
+}
