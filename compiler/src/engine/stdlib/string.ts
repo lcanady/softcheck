@@ -418,7 +418,8 @@ register("itemize", async (a) => {
 
 register("ansi", async (a) => {
   // ansi(codes, text) — wrap text in ANSI escape codes
-  // codes: h=bold, r=red, g=green, etc. or "normal"/"reset"
+  // codes: letter codes (h/r/g/…), #RRGGBB / <#RRGGBB> truecolor fg,
+  //        X#RRGGBB / X<#RRGGBB> (or C…) truecolor bg, or "normal"/"reset"
   const codes = a[0] ?? "";
   const text = a[1] ?? "";
   const ANSI: Record<string, string> = {
@@ -445,7 +446,68 @@ register("ansi", async (a) => {
     n: "\x1b[0m",
   };
   if (codes === "normal" || codes === "reset") return `\x1b[0m${text}\x1b[0m`;
-  const esc = codes.split("").map((c) => ANSI[c] ?? "").join("");
+
+  const truecolor = (layer: 38 | 48, hex: string): string => {
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    return `\x1b[${layer};2;${r};${g};${b}m`;
+  };
+
+  let esc = "";
+  let i = 0;
+  while (i < codes.length) {
+    // X<#RRGGBB> / C<#RRGGBB> → background truecolor
+    if (
+      (codes[i] === "X" || codes[i] === "C") &&
+      codes[i + 1] === "<" && codes[i + 2] === "#"
+    ) {
+      const end = codes.indexOf(">", i + 3);
+      if (end !== -1) {
+        const hex = codes.slice(i + 3, end);
+        if (/^[0-9a-fA-F]{6}$/.test(hex)) {
+          esc += truecolor(48, hex);
+          i = end + 1;
+          continue;
+        }
+      }
+    }
+    // X#RRGGBB / C#RRGGBB → background truecolor
+    if (
+      (codes[i] === "X" || codes[i] === "C") &&
+      codes[i + 1] === "#"
+    ) {
+      const hex = codes.slice(i + 2, i + 8);
+      if (/^[0-9a-fA-F]{6}$/.test(hex)) {
+        esc += truecolor(48, hex);
+        i += 8;
+        continue;
+      }
+    }
+    // <#RRGGBB> → foreground truecolor
+    if (codes[i] === "<" && codes[i + 1] === "#") {
+      const end = codes.indexOf(">", i + 2);
+      if (end !== -1) {
+        const hex = codes.slice(i + 2, end);
+        if (/^[0-9a-fA-F]{6}$/.test(hex)) {
+          esc += truecolor(38, hex);
+          i = end + 1;
+          continue;
+        }
+      }
+    }
+    // #RRGGBB → foreground truecolor
+    if (codes[i] === "#") {
+      const hex = codes.slice(i + 1, i + 7);
+      if (/^[0-9a-fA-F]{6}$/.test(hex)) {
+        esc += truecolor(38, hex);
+        i += 7;
+        continue;
+      }
+    }
+    esc += ANSI[codes[i]] ?? "";
+    i++;
+  }
   return `${esc}${text}\x1b[0m`;
 });
 register("beep", async () => ""); // no-op in WebSocket context

@@ -64,6 +64,9 @@ register("hasflag", async (a, ctx) => {
   if (!obj) return "0";
   return obj.flags.has((a[1] ?? "").toLowerCase()) ? "1" : "0";
 });
-register("isdbref", async (a) => {
-  return /^#-?\d+$/.test(a[0] ?? "") ? "1" : "0";
+// TinyMUX: 1 only for a dbref of an object that exists (#-1 and #-2 are 0).
+register("isdbref", async (a, ctx) => {
+  const m = /^#(\d+)$/.exec((a[0] ?? "").trim());
+  if (!m) return "0";
+  return (await ctx.db.queryById(m[1])) ? "1" : "0";
 });

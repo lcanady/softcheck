@@ -1,8 +1,8 @@
 {
   "$schema": "https://agentic-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "softcheck",
-  "version": "0.1.0",
-  "description": "TinyMUX/PennMUSH softcode compiler, linter, .mux converter, and Mocha-style BDD unit test harness.",
+  "version": "0.2.0",
+  "description": "TinyMUX/PennMUSH softcode compiler, linter, .mux converter, Mocha-style BDD unit test harness with JSON fixtures for missing functions and commands, and softjs: write softcode in typed TypeScript.",
   "license": "MIT",
   "keywords": [
     "mushcode",
@@ -12,7 +12,10 @@
     "ursamu",
     "linter",
     "compiler",
-    "testing"
+    "testing",
+    "javascript",
+    "softjs",
+    "typescript"
   ],
   "extensions": {
     "dev.antigravity": {
@@ -21,7 +24,9 @@
       "suggestedPrompts": [
         "Lint and validate my .mux or .mush softcode files",
         "Write Mocha-style BDD unit tests with command fixtures for my softcode",
-        "Convert PennMUSH/GMCCG .txt scripts into clean .mux bundles"
+        "Convert PennMUSH/GMCCG .txt scripts into clean .mux bundles",
+        "Scaffold softcheck.fixtures.json for functions my softcode calls but softcheck does not know",
+        "Write this MUX command in softjs TypeScript and compile it to .mux"
       ]
     }
   }

@@ -11,7 +11,7 @@ import { register } from "./registry.ts";
 import { resolveObj } from "./object-shared.ts";
 import type { EvalContext } from "../context.ts";
 import type { UrsaEvalContext } from "../context.ts";
-import { isTooDeep, toLibCtx } from "../context.ts";
+import { checkTimedOut, isTooDeep, toLibCtx } from "../context.ts";
 
 // ── u2 / u2local — two-arg user-function aliases ──────────────────────────────
 // u2/u2local are RhostMUSH names for u/ulocal with exactly two arguments.
@@ -31,6 +31,8 @@ import { lookup } from "./registry.ts";
 register("ueval", async (a, ctx) => {
   const uctx = ctx as unknown as UrsaEvalContext;
   if (isTooDeep(uctx)) return "#-1 TOO DEEP";
+  const timedOut = checkTimedOut(uctx);
+  if (timedOut) return timedOut;
   const newActor = await resolveObj(a[0] ?? "me", ctx);
   if (!newActor) return "#-1 NOT FOUND";
   const spec = a[1] ?? "";
@@ -51,7 +53,8 @@ register("ueval", async (a, ctx) => {
     args,
     depth: uctx.depth + 1,
   };
-  return uctx._engine.evalString(code, toLibCtx(subCtx));
+  const result = await uctx._engine.evalString(code, toLibCtx(subCtx));
+  return checkTimedOut(uctx) ?? result;
 });
 
 // ── obj / subj / poss / aposs — pronoun function forms ───────────────────────
@@ -91,15 +94,21 @@ register("obj", async (a, ctx) => pronounFor("obj", a, ctx));
 register("poss", async (a, ctx) => pronounFor("poss", a, ctx));
 register("aposs", async (a, ctx) => pronounFor("abs", a, ctx));
 
-// ── set(obj, attr=value) / wipe(obj, attr-pattern) — command wrappers ─────────
-// These emit the @set / @wipe @command via the sentinel channel and return "1".
+// ── set(obj, attr=value) / set(obj, flag) / wipe(obj, attr-pattern) ───────────
+// Emit @set / @wipe via the sentinel channel and return "1".
 // Side effects are async (processed after the softcode eval completes).
+// Attribute form (second arg contains '=' or ':'): @set target/attr:val
+// Flag form (plain flag or !flag):               @set target=flag
 
 register("set", async (a, ctx) => {
   const uctx = ctx as unknown as UrsaEvalContext;
   const target = a[0] ?? "";
   const spec = a[1] ?? "";
-  uctx.output.send(`\x00atcmd\x00@set ${target}/${spec}`, uctx.actor.id);
+  if (spec.includes("=") || spec.includes(":")) {
+    uctx.output.send(`\x00atcmd\x00@set ${target}/${spec}`, uctx.actor.id);
+  } else {
+    uctx.output.send(`\x00atcmd\x00@set ${target}=${spec}`, uctx.actor.id);
+  }
   return "1";
 });
 

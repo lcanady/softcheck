@@ -73,13 +73,16 @@ export interface DollarMatch {
   captures: string[];
 }
 
-// Real DBO uses typed Query<T>; keep loose for callers.
-// deno-lint-ignore no-explicit-any
+/** Filter shape used by dollar-pattern DB lookups (id / location). */
+type DollarQueryFilter = {
+  id?: string;
+  location?: string;
+};
+
+// Real DBO uses typed Query<T>; callers only need id/location filters here.
 type DollarDb = {
-  // deno-lint-ignore no-explicit-any
-  query: (...args: any[]) => Promise<IDBOBJ[]>;
-  // deno-lint-ignore no-explicit-any
-  queryOne: (...args: any[]) => Promise<IDBOBJ | null | undefined>;
+  query: (filter: DollarQueryFilter) => Promise<IDBOBJ[]>;
+  queryOne: (filter: DollarQueryFilter) => Promise<IDBOBJ | null | undefined>;
 };
 
 /**
@@ -97,7 +100,7 @@ async function scanObj(
   for (const attr of attrs) {
     if (!attr.name.startsWith("$")) continue;
 
-    const slashIdx = attr.name.indexOf("/", 1);
+    const slashIdx = attr.name.lastIndexOf("/");
     const pattern = slashIdx === -1
       ? attr.name.slice(1)
       : attr.name.slice(1, slashIdx);

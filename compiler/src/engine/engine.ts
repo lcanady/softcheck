@@ -13,7 +13,14 @@ import type {
   ObjectAccessor,
 } from "@ursamu/mushcode/eval";
 import type { DbAccessor, OutputAccessor, UrsaEvalContext } from "./context.ts";
-import { restoreRegisters, snapshotRegisters, toLibCtx } from "./context.ts";
+import {
+  checkTimedOut,
+  clampOutput,
+  restoreRegisters,
+  snapshotRegisters,
+  TIMEOUT_MSG,
+  toLibCtx,
+} from "./context.ts";
 import { getAttributeValue } from "./get-attribute.ts";
 import type { IDBObj } from "./types.ts";
 
@@ -221,16 +228,23 @@ _engine.registerFunction("while", {
   eval: "lazy",
   minArgs: 2,
   maxArgs: 2,
-  async exec(args, _ctx) {
+  async exec(args, ctx) {
+    const uctx = ctx as unknown as UrsaEvalContext;
     const thunks = args as EvalThunk[];
     const MAX = 1000;
     let result = "";
     for (let i = 0; i < MAX; i++) {
+      const timedOut = checkTimedOut(uctx);
+      if (timedOut) return timedOut;
       const cond = await thunks[0]();
-      if (!cond || cond === "0") break;
+      if (!cond || cond === "0") {
+        return checkTimedOut(uctx) ?? result;
+      }
       result = await thunks[1]();
     }
-    return result;
+    // Iter cap hit with condition still true (cheap infinite body): forced timeout.
+    // Wall-clock deadline is still checked each iteration above when it elapses first.
+    return checkTimedOut(uctx) ?? TIMEOUT_MSG;
   },
 });
 
@@ -242,11 +256,42 @@ if (_iterImpl) {
   _engine.registerFunction("parse", _iterImpl);
 }
 
+// nsiter(list, body[, idelim[, odelim]]) — like iter, but default odelim is "".
+function splitNsiterList(str: string, delim: string): string[] {
+  if (!str) return [];
+  return delim === " "
+    ? str.trim().split(/\s+/).filter(Boolean)
+    : str.split(delim);
+}
+_engine.registerFunction("nsiter", {
+  eval: "lazy",
+  minArgs: 2,
+  maxArgs: 4,
+  async exec(args, ctx) {
+    const thunks = args as EvalThunk[];
+    const list = await thunks[0]();
+    const body = thunks[1];
+    const inDelim = thunks[2] ? ((await thunks[2]()) || " ") : " ";
+    const outDelim = thunks[3] ? (await thunks[3]()) : "";
+    const items = splitNsiterList(list, inDelim);
+    if (items.length === 0) return "";
+    const results: string[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const frame = { item: items[i], index: i + 1 };
+      results.push(
+        await body({ iterStack: [frame, ...ctx.iterStack] }),
+      );
+    }
+    return results.join(outDelim);
+  },
+});
+
 // ── Register all UrsaMU stdlib functions ──────────────────────────────────────
 
 const SKIP_NAMES = new Set([
   "iter",
   "parse",
+  "nsiter",
   "localize",
   "while",
   "add",
@@ -488,18 +533,52 @@ _engine.registerCommand("&", {
 
 export { _engine as softcodeEngine };
 
+/**
+ * Test seam: run against bridgeAccessor with `_activeCtx` bound to `ctx`.
+ * UrsaMU softcode type()/lparent override mushcode paths that call these;
+ * this exposes getParentChain (20-hop cap) and getType (missing → THING) for tests.
+ */
+export async function withBridgeAccessor<T>(
+  ctx: UrsaEvalContext,
+  fn: (accessor: {
+    getParentChain(id: string): Promise<string[]>;
+    getType(id: string): Promise<string>;
+  }) => Promise<T>,
+): Promise<T> {
+  const prev = _activeCtx;
+  _activeCtx = ctx;
+  try {
+    return await fn(bridgeAccessor as Parameters<typeof fn>[0]);
+  } finally {
+    _activeCtx = prev;
+  }
+}
+
 export async function runSoftcode(
   code: string,
   ctx: UrsaEvalContext,
 ): Promise<string> {
+  // Save/restore so a nested runSoftcode (e.g. a JS fixture calling
+  // world.eval) doesn't clear the outer evaluation's bridge context.
+  const prevCtx = _activeCtx;
   _activeCtx = ctx;
+  // User-facing cap; mushcode evalParts replaces oversized joins with
+  // "#-1 OUTPUT LIMIT EXCEEDED", so raise the in-eval limit and clamp on exit.
+  const userMaxOutputLen = ctx.maxOutputLen;
   try {
-    return await _engine.evalString(code, toLibCtx(ctx));
+    const timedOut = checkTimedOut(ctx);
+    if (timedOut) return timedOut;
+    ctx.maxOutputLen = Math.max(userMaxOutputLen, 1_048_576);
+    const result = await _engine.evalString(code, toLibCtx(ctx));
+    ctx.maxOutputLen = userMaxOutputLen;
+    // Prefer an explicit timeout signal over a partial result when deadline hit.
+    return checkTimedOut(ctx) ?? clampOutput(ctx, result);
   } catch (e: unknown) {
     const { formatEvalError } = await import("./eval-errors.ts");
     return formatEvalError(e);
   } finally {
-    _activeCtx = null;
+    ctx.maxOutputLen = userMaxOutputLen;
+    _activeCtx = prevCtx;
   }
 }
 

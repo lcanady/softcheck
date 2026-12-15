@@ -24,11 +24,8 @@ export async function resolveObj(
   if (r.toLowerCase() === "me") return ctx.executor;
   if (r.toLowerCase() === "enactor" || r === "%#") return ctx.actor;
 
-  // Per-eval cache — stored on ctx as a side-channel map.
-  // deno-lint-ignore no-explicit-any
-  const cache: Map<string, IDBObj | null> =
-    ((ctx as any)._objCache ??= new Map());
-  if (cache.has(r)) return cache.get(r) ?? null;
+  // No per-eval cache: tel(), set() and friends change objects mid-eval, and
+  // a cached snapshot made loc(#n) report the old room after a tel().
 
   let result: IDBObj | null = null;
   if (r.toLowerCase() === "here") {
@@ -54,6 +51,5 @@ export async function resolveObj(
     result = await ctx.db.queryByName(r);
   }
 
-  cache.set(r, result);
   return result;
 }

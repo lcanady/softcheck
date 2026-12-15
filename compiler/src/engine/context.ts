@@ -15,6 +15,30 @@ import type { IDBObj } from "./types.ts";
 export type { IterFrame };
 export type { LibEvalContext };
 
+// ── Function fixtures ─────────────────────────────────────────────────────────
+
+/** Details passed to a JS function fixture on every call. */
+export interface FunctionFixtureCall {
+  name: string;
+  args: string[];
+  actorId: string;
+  executorId: string;
+}
+
+/**
+ * A function fixture is either:
+ * - a softcode body string, evaluated like `ulocal()` with `%0..%9` = args
+ * - a JS handler returning the function's result
+ */
+export type FunctionFixtureImpl =
+  | string
+  | ((args: string[], call: FunctionFixtureCall) => string | Promise<string>);
+
+export interface FunctionFixtureEntry {
+  impl: FunctionFixtureImpl;
+  calls: FunctionFixtureCall[];
+}
+
 // ── DbAccessor ────────────────────────────────────────────────────────────────
 
 export interface DbAccessor {
@@ -69,6 +93,8 @@ export interface EvalContext {
   deadline: number;
   db: DbAccessor;
   output: OutputAccessor;
+  /** Per-eval object-ref memo used by resolveObj (stdlib side-channel). */
+  _objCache?: Map<string, IDBObj | null>;
 }
 
 // ── UrsaEvalContext ───────────────────────────────────────────────────────────
@@ -94,6 +120,11 @@ export interface UrsaEvalContext {
   output: OutputAccessor;
   deadline: number;
   _engine: IEvalEngine;
+  /**
+   * Per-world function fixtures (stubs/mocks for missing or overridden
+   * softcode functions). Copied into sub-contexts by `makeSubCtx`.
+   */
+  fnFixtures?: Map<string, FunctionFixtureEntry>;
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -138,4 +169,23 @@ export function isTooDeep(ctx: UrsaEvalContext): boolean {
 
 export function isTimedOut(ctx: UrsaEvalContext): boolean {
   return Date.now() >= ctx.deadline;
+}
+
+/** TinyMUX-style timeout signal returned when deadline is exceeded. */
+export const TIMEOUT_MSG = "#-1 TIMEOUT";
+
+/**
+ * If the eval deadline has passed, return the timeout signal; otherwise null.
+ * Call at loop heads and before nested evalString / ufun entry.
+ */
+export function checkTimedOut(ctx: UrsaEvalContext): string | null {
+  return isTimedOut(ctx) ? TIMEOUT_MSG : null;
+}
+
+/**
+ * Truncate eval output to ctx.maxOutputLen (no-op when already within limit).
+ */
+export function clampOutput(ctx: UrsaEvalContext, result: string): string {
+  if (result.length <= ctx.maxOutputLen) return result;
+  return result.slice(0, ctx.maxOutputLen);
 }

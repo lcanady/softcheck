@@ -13,6 +13,7 @@ import type { IDBObj } from "../types.ts";
 import { resolveObj } from "./object-shared.ts";
 import type { UrsaEvalContext } from "../context.ts";
 import {
+  checkTimedOut,
   isTooDeep,
   makeSubCtx,
   restoreRegisters,
@@ -40,13 +41,15 @@ async function callAttrOnObj(
 ): Promise<string> {
   const uctx = ctx as unknown as UrsaEvalContext;
   if (isTooDeep(uctx)) return "#-1 TOO DEEP";
+  const timedOut = checkTimedOut(uctx);
+  if (timedOut) return timedOut;
   const code = await uctx.db.getAttribute(obj, attrName);
   if (code === null) return "";
   const snapshot = local ? snapshotRegisters(uctx) : null;
   const subCtx = makeSubCtx(uctx, obj, args, local);
   const result = await uctx._engine.evalString(code, toLibCtx(subCtx));
   if (local && snapshot) restoreRegisters(uctx, snapshot);
-  return result;
+  return checkTimedOut(uctx) ?? result;
 }
 
 async function callAttr(
@@ -65,7 +68,10 @@ async function callAttr(
 
 async function evalCode(code: string, ctx: EvalContext): Promise<string> {
   const uctx = ctx as unknown as UrsaEvalContext;
-  return uctx._engine.evalString(code, toLibCtx(uctx));
+  const timedOut = checkTimedOut(uctx);
+  if (timedOut) return timedOut;
+  const result = await uctx._engine.evalString(code, toLibCtx(uctx));
+  return checkTimedOut(uctx) ?? result;
 }
 
 // ── Attribute query ───────────────────────────────────────────────────────────
@@ -81,10 +87,12 @@ register("hasattrp", async (a, ctx) => {
   return (await ctx.db.getAttribute(obj, a[1] ?? "")) !== null ? "1" : "0";
 });
 register("lattr", async (a, ctx) => {
-  const obj = await resolveObj(a[0] ?? "me", ctx);
+  const spec = a[0] ?? "me";
+  const sl = spec.indexOf("/");
+  const obj = await resolveObj(sl >= 0 ? spec.slice(0, sl) : spec, ctx);
   if (!obj) return "#-1 NOT FOUND";
   const attrs = await ctx.db.lattr(obj.id);
-  const pat = a[1] ?? "*";
+  const pat = sl >= 0 ? spec.slice(sl + 1) : (a[1] ?? "*");
   if (pat === "*") return attrs.join(" ");
   const re = globRe(pat);
   return attrs.filter((x) => re.test(x)).join(" ");
@@ -183,12 +191,15 @@ register("subeval", async (a, ctx) => evalCode(a[0] ?? "", ctx));
 register("s", async (a, ctx) => evalCode(a[0] ?? "", ctx));
 register("objeval", async (a, ctx) => {
   const uctx = ctx as unknown as UrsaEvalContext;
+  const timedOut = checkTimedOut(uctx);
+  if (timedOut) return timedOut;
   const obj = await resolveObj(a[0] ?? "me", ctx);
   const code = a[1] ?? "";
   if (!obj) return "#-1 NOT FOUND";
   const subCtx = makeSubCtx(uctx, obj, uctx.args, false);
   subCtx.depth = uctx.depth + 1;
-  return uctx._engine.evalString(code, toLibCtx(subCtx));
+  const result = await uctx._engine.evalString(code, toLibCtx(subCtx));
+  return checkTimedOut(uctx) ?? result;
 });
 // hasattrval(obj, attr) — 1 if attr is set and non-empty, 0 otherwise
 register("hasattrval", async (a, ctx) => {

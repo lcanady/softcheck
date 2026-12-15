@@ -1,5 +1,8 @@
 import type {
   DbAccessor,
+  FunctionFixtureCall,
+  FunctionFixtureEntry,
+  FunctionFixtureImpl,
   IAttribute,
   IDBOBJ,
   IDBObj,
@@ -7,6 +10,7 @@ import type {
   UrsaEvalContext,
 } from "../engine/index.ts";
 import {
+  ensureFunctionFixtureSlot,
   findDollarPattern,
   getAttributeValue,
   runSoftcode,
@@ -54,6 +58,14 @@ export type CommandFixtureHandler = (
 export interface CommandFixtureStub {
   name: string;
   calls: CommandCall[];
+  readonly called: boolean;
+  readonly callCount: number;
+  reset(): void;
+}
+
+export interface FunctionFixtureStub {
+  name: string;
+  calls: FunctionFixtureCall[];
   readonly called: boolean;
   readonly callCount: number;
   reset(): void;
@@ -163,6 +175,7 @@ export class SoftcodeWorld {
   private channels = new Map<string, Set<string>>();
   private mailCounts = new Map<string, number>();
   private userFns = new Map<string, string>();
+  private fnFixtures = new Map<string, FunctionFixtureEntry>();
   private cmdFixtures = new Map<
     string,
     { handler: CommandFixtureHandler; calls: CommandCall[] }
@@ -170,17 +183,24 @@ export class SoftcodeWorld {
 
   public readonly output = new OutputCapture();
   public masterRoomId = "";
+  /**
+   * TinyMUX evaluates what a player types (as that player) before matching
+   * $-commands: "+say [add(1,2)] 100%" arrives as "+say 3 100". Turn this on to
+   * model it; leave it off for servers that pass the text through untouched.
+   */
+  public evalInput = false;
 
   constructor(opts?: { masterRoomId?: string }) {
     if (opts?.masterRoomId) {
       this.masterRoomId = opts.masterRoomId.replace(/^#/, "");
     }
+    for (const apply of defaultWorldSetup) apply(this);
   }
 
   // ── Object creation & management ──────────────────────────────────────────
 
   createObject(spec: ObjectSpec): IDBObj {
-    let id = spec.id ? spec.id.replace(/^#/, "") : String(this.nextId++);
+    const id = spec.id ? spec.id.replace(/^#/, "") : String(this.nextId++);
     if (/^\d+$/.test(id)) {
       const num = parseInt(id, 10);
       if (num >= this.nextId) this.nextId = num + 1;
@@ -245,6 +265,11 @@ export class SoftcodeWorld {
     return this.createObject({ ...opts, name, type: "EXIT" });
   }
 
+  /** Every object (for exporters such as the softjs SQLite mirror). */
+  allObjects(): IDBObj[] {
+    return [...this.objects.values()].map((r) => this.hydrate(r));
+  }
+
   getObject(ref: string): IDBObj | null {
     const raw = this.resolveRaw(ref);
     return raw ? this.hydrate(raw) : null;
@@ -263,6 +288,15 @@ export class SoftcodeWorld {
     }
     if (!raw.data) raw.data = {};
     raw.data.attributes = attrs;
+  }
+
+  clearAttr(ref: string, attrName: string): void {
+    const raw = this.resolveRaw(ref);
+    if (!raw) throw new Error(`Object not found: ${ref}`);
+    const attrs = (raw.data?.attributes as IAttribute[] | undefined) ?? [];
+    const upper = attrName.toUpperCase();
+    if (!raw.data) raw.data = {};
+    raw.data.attributes = attrs.filter((a) => a.name.toUpperCase() !== upper);
   }
 
   getAttr(ref: string, attrName: string): Promise<string | null> {
@@ -329,8 +363,58 @@ export class SoftcodeWorld {
     if (raw) this.mailCounts.set(raw.id, count);
   }
 
+  /**
+   * Define a game-level @function by softcode body (%0..%9 = args).
+   * Equivalent to `functionFixture(name, body)`.
+   */
   setUserFn(name: string, body: string): void {
     this.userFns.set(name.toUpperCase(), body);
+    this.functionFixture(name, body);
+  }
+
+  // ── Function Fixtures (Mocha/Sinon-style) ─────────────────────────────────
+
+  /**
+   * Stub a softcode function for this world. Use it for functions the target
+   * server provides but this engine doesn't (Rhost/MUX builtins, game
+   * @functions defined elsewhere), or to override a builtin (e.g. `rand`).
+   *
+   * `impl` is a softcode body string (evaluated like `ulocal()`, `%0..%9` =
+   * args) or a JS handler `(args, call) => string`. Defaults to returning "".
+   * Returns a stub handle with `.calls`, `.called`, `.callCount`, `.reset()`.
+   */
+  functionFixture(
+    name: string,
+    impl: FunctionFixtureImpl = "",
+  ): FunctionFixtureStub {
+    const key = name.trim().toLowerCase();
+    ensureFunctionFixtureSlot(key);
+    const entry: FunctionFixtureEntry = { impl, calls: [] };
+    this.fnFixtures.set(key, entry);
+    return {
+      name: key,
+      get calls() {
+        return entry.calls;
+      },
+      get called() {
+        return entry.calls.length > 0;
+      },
+      get callCount() {
+        return entry.calls.length;
+      },
+      reset() {
+        entry.calls.length = 0;
+      },
+    };
+  }
+
+  /** Names of all function fixtures declared on this world. */
+  functionFixtureNames(): string[] {
+    return [...this.fnFixtures.keys()];
+  }
+
+  clearFunctionFixtures(): void {
+    this.fnFixtures.clear();
   }
 
   // ── Command Fixtures (Mocha/Sinon-style) ──────────────────────────────────
@@ -525,6 +609,7 @@ export class SoftcodeWorld {
       _engine: softcodeEngine,
       db: this.db,
       output: this.output,
+      fnFixtures: this.fnFixtures,
     };
 
     const startIdx = this.output.messages.length;
@@ -574,6 +659,14 @@ export class SoftcodeWorld {
       },
     };
 
+    if (this.evalInput && /[[%{\\]/.test(input)) {
+      // A % that starts no substitution just disappears on the server.
+      const cleaned = input.replace(/(?<!\\)%(?![#NnSOPAsopaL!0-9RBTMrtblwqQvVxXcCiI@=[\\%])/g, "");
+      // softcheck's eval would split at ; (a command separator); typed input keeps it.
+      const evaluated = (await this.eval(cleaned.replace(/;/g, "\u0001"), { actor: actorObj, executor: actorObj }))
+        .replace(/\u0001/g, ";");
+      if (!evaluated.startsWith("#-1 Expected")) input = evaluated;
+    }
     const match = await findDollarPattern(rawActor, input, masterId, dollarDb);
     if (match) {
       const executor = this.hydrate(match.obj);
@@ -722,7 +815,8 @@ export class SoftcodeWorld {
       const targetRef = body.slice(0, eq).trim();
       const msg = body.slice(eq + 1);
       const target = await this.resolveTarget(targetRef, actorId, executorId);
-      if (target) this.output.send(msg, target.id);
+      // TinyMUX sends nothing for an empty message (notify_check returns early).
+      if (target && msg !== "") this.output.send(msg, target.id);
     } else if (base === "@emit") {
       const exec = this.objects.get(executorId);
       if (exec?.location) this.output.roomBroadcast(body, exec.location);
@@ -760,6 +854,56 @@ export class SoftcodeWorld {
           args: rawArgs,
         });
       }
+    } else if (base === "@force") {
+      // @force target=cmd — run cmd as the target object
+      const eq = body.indexOf("=");
+      if (eq === -1) return;
+      const targetRef = body.slice(0, eq).trim();
+      const forcedCmd = body.slice(eq + 1);
+      const target = await this.resolveTarget(targetRef, actorId, executorId);
+      if (!target) return;
+      const trimmedCmd = forcedCmd.trim();
+      if (trimmedCmd.startsWith("@") || trimmedCmd.startsWith("&")) {
+        await this.executeBuiltinAtCmd(trimmedCmd, target.id, target.id);
+      } else {
+        await this.runCommand(target.id, trimmedCmd);
+      }
+    } else if (base === "@edit") {
+      // @edit obj/attr=from,to — replace occurrences of from with to in attr
+      const eq = body.indexOf("=");
+      if (eq === -1) return;
+      const spec = body.slice(0, eq).trim();
+      const repl = body.slice(eq + 1);
+      const slash = spec.indexOf("/");
+      if (slash === -1) return;
+      const objRef = spec.slice(0, slash).trim();
+      const attrName = spec.slice(slash + 1).trim();
+      const comma = repl.indexOf(",");
+      if (comma === -1) return;
+      const from = repl.slice(0, comma);
+      const to = repl.slice(comma + 1);
+      const target = await this.resolveTarget(objRef, actorId, executorId);
+      if (!target) return;
+      const cur = await this.getAttr(target.id, attrName);
+      if (cur === null) return;
+      this.setAttr(target.id, attrName, cur.split(from).join(to));
+    } else if (base === "@mvattr") {
+      // @mvattr obj/old=new — rename/move attribute (copy then clear old)
+      const eq = body.indexOf("=");
+      if (eq === -1) return;
+      const spec = body.slice(0, eq).trim();
+      const newName = body.slice(eq + 1).trim();
+      const slash = spec.indexOf("/");
+      if (slash === -1) return;
+      const objRef = spec.slice(0, slash).trim();
+      const oldName = spec.slice(slash + 1).trim();
+      if (!newName) return;
+      const target = await this.resolveTarget(objRef, actorId, executorId);
+      if (!target) return;
+      const val = await this.getAttr(target.id, oldName);
+      if (val === null) return;
+      this.setAttr(target.id, newName, val);
+      this.clearAttr(target.id, oldName);
     }
   }
 
@@ -836,4 +980,22 @@ export class SoftcodeWorld {
       contents: [],
     };
   }
+}
+
+// ── Default world setup (applied to every new SoftcodeWorld) ─────────────────
+
+const defaultWorldSetup: Array<(world: SoftcodeWorld) => void> = [];
+
+/**
+ * Register setup applied to every SoftcodeWorld created afterwards (used by
+ * the CLI to auto-apply a softcheck.fixtures.json). Returns an undo function.
+ */
+export function addDefaultWorldSetup(
+  fn: (world: SoftcodeWorld) => void,
+): () => void {
+  defaultWorldSetup.push(fn);
+  return () => {
+    const i = defaultWorldSetup.indexOf(fn);
+    if (i !== -1) defaultWorldSetup.splice(i, 1);
+  };
 }

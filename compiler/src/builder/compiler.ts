@@ -1,4 +1,8 @@
-import { lookup, softcodeEngine } from "../engine/index.ts";
+import {
+  isPureFixtureFunction,
+  lookup,
+  softcodeEngine,
+} from "../engine/index.ts";
 import type { SoftcodeWorld } from "../fixture/index.ts";
 
 export type MuxDirective =
@@ -17,11 +21,24 @@ export interface LintDiagnostic {
   attr?: string;
 }
 
+export interface LintOptions {
+  /**
+   * Extra function names to treat as known (e.g. from a fixtures file):
+   * builtins of the target server or game @functions defined elsewhere.
+   */
+  knownFunctions?: Iterable<string>;
+}
+
 export interface BuildResult {
   directives: MuxDirective[];
   diagnostics: LintDiagnostic[];
   bundle: string;
   ok: boolean;
+}
+
+/** `@@ text` is a comment line; `@@( ... )` is MUX's null function, i.e. code. */
+function isAtAtComment(trimmed: string): boolean {
+  return trimmed.startsWith("@@") && !trimmed.startsWith("@@(");
 }
 
 /**
@@ -63,7 +80,7 @@ export function parseMuxScript(source: string): MuxDirective[] {
       }
       if (
         !trimmed ||
-        trimmed.startsWith("@@") ||
+        isAtAtComment(trimmed) ||
         trimmed.startsWith("#") ||
         trimmed.startsWith("//")
       ) {
@@ -71,16 +88,13 @@ export function parseMuxScript(source: string): MuxDirective[] {
       }
       startLine = i + 1;
     } else {
-      // Inside a multi-line directive: skip blank lines and comments without
-      // terminating `buf` (GMCCG / PennMUSH unformat style puts // and blank
-      // lines inside &attr bodies).
       if (isBlockCommentStart) {
         if (!trimmed.endsWith("*/") || trimmed === "/*") {
           inBlockComment = true;
         }
         continue;
       }
-      if (!trimmed || trimmed.startsWith("@@") || trimmed.startsWith("//")) {
+      if (!trimmed || isAtAtComment(trimmed) || trimmed.startsWith("//")) {
         continue;
       }
       const isIndented = raw.startsWith(" ") || raw.startsWith("\t");
@@ -88,10 +102,16 @@ export function parseMuxScript(source: string): MuxDirective[] {
         (buf.match(/\{/g) ?? []).length > (buf.match(/\}/g) ?? []).length ||
         (buf.match(/\(/g) ?? []).length > (buf.match(/\)/g) ?? []).length ||
         (buf.match(/\[/g) ?? []).length > (buf.match(/\]/g) ?? []).length;
+      // An indented @-command under an `&attr obj=` line is part of that
+      // attribute's value (action lists), not a new directive.
+      const indentOf = (l: string) => l.length - l.trimStart().length;
+      const insideAttrValue = buf.startsWith("&") &&
+        indentOf(raw) > indentOf(rawLines[startLine - 1] ?? "");
       const startsNewDirective =
         !insideDelims &&
         (trimmed.startsWith("&") ||
-          /^@(create|dig|set|parent|zone)\b/i.test(trimmed));
+          (!insideAttrValue &&
+            /^@(create|dig|set|parent|zone|edit|mvattr|force)\b/i.test(trimmed)));
       if (
         !buf.endsWith("\x00CONT") &&
         (!isIndented || startsNewDirective)
@@ -99,12 +119,13 @@ export function parseMuxScript(source: string): MuxDirective[] {
         const finalized = buf.replace(/\x00CONT$/, "").trim();
         if (finalized) logicalLines.push({ text: finalized, line: startLine });
         buf = "";
-        i--; // reprocess this line as a fresh directive
+        i--;
         continue;
       }
     }
 
-    if (buf.endsWith("\x00CONT")) {
+    const afterBackslash = buf.endsWith("\x00CONT");
+    if (afterBackslash) {
       buf = buf.slice(0, -5);
     }
 
@@ -112,7 +133,12 @@ export function parseMuxScript(source: string): MuxDirective[] {
       const part = (buf ? trimmed : raw).slice(0, -1).trimEnd();
       buf += part + "\x00CONT";
     } else {
-      buf += buf ? " " + trimmed : trimmed;
+      // Indented continuations join directly: only a trailing space on the
+      // previous line separates them (Thenomain/GMCCG convention).
+      // An explicit `\` continuation still joins with one space.
+      buf += afterBackslash && buf
+        ? " " + trimmed
+        : raw.replace(/\r$/, "").trimStart();
     }
   }
   if (buf.replace(/\x00CONT$/, "").trim()) {
@@ -190,9 +216,48 @@ function getKnownFunctions(): Set<string> {
     softcodeEngine as unknown as { functions?: Map<string, unknown> }
   ).functions;
   if (map) {
-    for (const k of map.keys()) known.add(k.toLowerCase());
+    for (const k of map.keys()) {
+      // A world's fixture is not a builtin; don't let it hide lint warnings.
+      if (!isPureFixtureFunction(k)) known.add(k.toLowerCase());
+    }
   }
   return known;
+}
+
+const FN_CALL_RE = /(?:^|[\[({,\s;])([a-zA-Z_][a-zA-Z0-9_]*)\(/g;
+
+function softcodeBodies(source: string): string[] {
+  const out: string[] = [];
+  for (const d of parseMuxScript(source)) {
+    if (d.kind !== "attr") continue;
+    let body = d.value;
+    if (d.attr.startsWith("$") || d.attr.startsWith("^")) {
+      const colon = d.value.indexOf(":");
+      if (colon !== -1) body = d.value.slice(colon + 1);
+    }
+    out.push(body);
+  }
+  return out;
+}
+
+/**
+ * List the distinct function names (lowercased, sorted) called in a `.mux`
+ * script that the engine doesn't know and `opts.knownFunctions` doesn't cover.
+ */
+export function findUnknownFunctions(
+  source: string,
+  opts: LintOptions = {},
+): string[] {
+  const known = getKnownFunctions();
+  for (const k of opts.knownFunctions ?? []) known.add(k.toLowerCase());
+  const found = new Set<string>();
+  for (const body of softcodeBodies(source)) {
+    for (const m of body.matchAll(FN_CALL_RE)) {
+      const fn = m[1].toLowerCase();
+      if (!known.has(fn) && !lookup(fn)) found.add(fn);
+    }
+  }
+  return [...found].sort();
 }
 
 /**
@@ -202,6 +267,7 @@ function getKnownFunctions(): Set<string> {
 export function lintSoftcode(
   code: string,
   meta?: { line?: number; attr?: string },
+  opts: LintOptions = {},
 ): LintDiagnostic[] {
   const diags: LintDiagnostic[] = [];
   const stack: string[] = [];
@@ -211,13 +277,12 @@ export function lintSoftcode(
   for (let i = 0; i < code.length; i++) {
     const ch = code[i];
     if (ch === "\\" || ch === "%") {
-      i++; // skip escaped char / substitution code
+      i++;
       continue;
     }
     if (ch in pairs) {
       stack.push(ch);
     } else if (ch in closeToOpen) {
-      // Allow numbered list prose like "1) ..." when no "(" is open.
       if (ch === ")" && stack.length === 0 && i > 0 && /\d/.test(code[i - 1])) {
         continue;
       }
@@ -241,16 +306,15 @@ export function lintSoftcode(
     });
   }
 
-  // Check function calls inside [...] or at top-level
   const known = getKnownFunctions();
-  const fnRe = /(?:^|[\[({,\s;])([a-zA-Z_][a-zA-Z0-9_]*)\(/g;
-  let m: RegExpExecArray | null;
-  while ((m = fnRe.exec(code)) !== null) {
+  for (const k of opts.knownFunctions ?? []) known.add(k.toLowerCase());
+  for (const m of code.matchAll(FN_CALL_RE)) {
     const fnName = m[1].toLowerCase();
     if (!known.has(fnName) && !lookup(fnName)) {
       diags.push({
         severity: "warning",
-        message: `Unknown softcode function '${m[1]}()'`,
+        message: `Unknown softcode function '${m[1]}()' ` +
+          `(declare it in softcheck.fixtures.json if the server provides it)`,
         ...meta,
       });
     }
@@ -262,21 +326,23 @@ export function lintSoftcode(
 /**
  * Compile/build a `.mux` softcode script: parse, lint, and emit a clean bundle.
  */
-export function buildSoftcode(source: string): BuildResult {
+export function buildSoftcode(
+  source: string,
+  opts: LintOptions = {},
+): BuildResult {
   const directives = parseMuxScript(source);
   const diagnostics: LintDiagnostic[] = [];
   const bundleLines: string[] = [];
 
   for (const d of directives) {
     if (d.kind === "attr") {
-      // For $pattern:body attributes, lint the body after the first `:`
       let bodyToLint = d.value;
       if (d.attr.startsWith("$") || d.attr.startsWith("^")) {
         const colon = d.value.indexOf(":");
         if (colon !== -1) bodyToLint = d.value.slice(colon + 1);
       }
       diagnostics.push(
-        ...lintSoftcode(bodyToLint, { line: d.line, attr: d.attr }),
+        ...lintSoftcode(bodyToLint, { line: d.line, attr: d.attr }, opts),
       );
       bundleLines.push(`&${d.attr} ${d.target}=${d.value}`);
     } else if (d.kind === "create") {
@@ -349,7 +415,6 @@ export function loadMuxIntoWorld(
       const obj = ensureObj(d.target);
       let attrName = d.attr;
       let attrVal = d.value;
-      // Support MUX `&CMD obj=$pattern:body` syntax where `$pattern:` is in value
       if (!attrName.startsWith("$") && attrVal.startsWith("$")) {
         const colon = attrVal.indexOf(":");
         if (colon !== -1) {
@@ -361,5 +426,125 @@ export function loadMuxIntoWorld(
     }
   }
 
+  // Second pass: apply @edit / @mvattr / @force after objects & attrs exist.
+  // @edit/@mvattr are applied synchronously via local attrs. @force is applied
+  // only when the forced body is itself @edit/@mvattr (sync-safe); other
+  // @force forms run at runtime via SoftcodeWorld.executeBuiltinAtCmd.
+  for (const d of built.directives) {
+    if (d.kind !== "command") continue;
+    applyLoadMuxCommand(world, d.raw, ensureObj);
+  }
+
   return built;
+}
+
+function localAttrValue(
+  world: SoftcodeWorld,
+  ref: string,
+  attrName: string,
+): string | null {
+  const obj = world.getObject(ref);
+  if (!obj) return null;
+  const attrs = (obj.state?.attributes as Array<{ name: string; value: string }> | undefined) ??
+    [];
+  const want = attrName.toUpperCase();
+  const hit = attrs.find((a) => a.name.toUpperCase() === want);
+  return hit ? hit.value : null;
+}
+
+function applyLoadMuxCommand(
+  world: SoftcodeWorld,
+  raw: string,
+  ensureObj: (ref: string) => { id: string },
+): void {
+  const trimmed = raw.trim();
+  const spaceIdx = trimmed.search(/\s/);
+  const head = (spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx))
+    .toLowerCase();
+  const base = head.split("/")[0];
+  const body = spaceIdx === -1 ? "" : trimmed.slice(spaceIdx + 1);
+
+  if (base === "@edit") {
+    const eq = body.indexOf("=");
+    if (eq === -1) return;
+    const spec = body.slice(0, eq).trim();
+    const repl = body.slice(eq + 1);
+    const slash = spec.indexOf("/");
+    if (slash === -1) return;
+    const objRef = spec.slice(0, slash).trim();
+    const attrName = spec.slice(slash + 1).trim();
+    const comma = repl.indexOf(",");
+    if (comma === -1) return;
+    const from = repl.slice(0, comma);
+    const to = repl.slice(comma + 1);
+    const obj = ensureObj(objRef);
+    const cur = localAttrValue(world, obj.id, attrName);
+    if (cur === null) return;
+    world.setAttr(obj.id, attrName, cur.split(from).join(to));
+  } else if (base === "@mvattr") {
+    const eq = body.indexOf("=");
+    if (eq === -1) return;
+    const spec = body.slice(0, eq).trim();
+    const newName = body.slice(eq + 1).trim();
+    const slash = spec.indexOf("/");
+    if (slash === -1) return;
+    const objRef = spec.slice(0, slash).trim();
+    const oldName = spec.slice(slash + 1).trim();
+    if (!newName) return;
+    const obj = ensureObj(objRef);
+    const val = localAttrValue(world, obj.id, oldName);
+    if (val === null) return;
+    world.setAttr(obj.id, newName, val);
+    world.clearAttr(obj.id, oldName);
+  } else if (base === "@force") {
+    const eq = body.indexOf("=");
+    if (eq === -1) return;
+    const forced = body.slice(eq + 1).trim();
+    const low = forced.toLowerCase();
+    // Only apply nested @edit/@mvattr at load time (sync-safe).
+    if (low.startsWith("@edit ") || low.startsWith("@mvattr ")) {
+      applyLoadMuxCommand(world, forced, ensureObj);
+    }
+  }
+}
+
+export interface MegaInstallerOptions {
+  installerName?: string;
+  progressLabel?: string;
+}
+
+/**
+ * Compose one or more subsystem `.mux` sources into a single mega-installer
+ * package. Subsystem directives are merged as-is (static @create / &attrs).
+ * A wrapper object gains &INSTALL that:
+ *   1. @set me=quiet (via set() → atcmd)
+ *   2. think() progress at 0%, 25%, 50%, 75%, 100%
+ *   3. @set me=!quiet
+ * plus `$install` → u(me/INSTALL).
+ */
+export function buildMegaInstaller(
+  systems: string[],
+  opts: MegaInstallerOptions = {},
+): BuildResult {
+  const installerName = opts.installerName ?? "MegaInstaller";
+  const label = opts.progressLabel ?? "Installing";
+  const percents = [0, 25, 50, 75, 100] as const;
+  const thinks = percents
+    .map((p) => `[think(${label}... ${p}%%)]`) // %% is a literal %; a bare %) would escape the paren
+    .join("");
+  const installBody =
+    `[null(set(me,quiet))]${thinks}[null(set(me,!quiet))]`;
+
+  const installerBlock = [
+    `@@ Mega installer wrapper`,
+    `@create ${installerName}`,
+    `@set ${installerName}=SAFE`,
+    `&INSTALL ${installerName}=${installBody}`,
+    `&CMD_INSTALL ${installerName}=$install:u(me/INSTALL)`,
+  ].join("\n");
+
+  const merged = [...systems, installerBlock].filter((s) => s.trim()).join(
+    "\n\n",
+  );
+  return buildSoftcode(merged);
 }

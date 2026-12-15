@@ -62,6 +62,7 @@ const ENGINE_LAZY_FUNCS = [
   "ifelse",
   "iter",
   "localize",
+  "nsiter",
   "parse",
   "switch",
   "while",
