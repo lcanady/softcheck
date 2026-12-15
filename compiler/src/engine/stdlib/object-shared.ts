@@ -24,10 +24,8 @@ export async function resolveObj(
   if (r.toLowerCase() === "me") return ctx.executor;
   if (r.toLowerCase() === "enactor" || r === "%#") return ctx.actor;
 
-  // Per-eval cache — stored on ctx as a side-channel map.
-  // deno-lint-ignore no-explicit-any
-  const cache: Map<string, IDBObj | null> =
-    ((ctx as any)._objCache ??= new Map());
+  // Per-eval cache — typed side-channel on EvalContext.
+  const cache = (ctx._objCache ??= new Map<string, IDBObj | null>());
   if (cache.has(r)) return cache.get(r) ?? null;
 
   let result: IDBObj | null = null;

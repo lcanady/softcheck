@@ -2,18 +2,25 @@ export {
   runSoftcode,
   runSoftcodeSimple,
   softcodeEngine,
+  withBridgeAccessor,
 } from "./engine.ts";
 export type { RunSoftcodeSimpleOptions } from "./engine.ts";
 export {
+  checkTimedOut,
+  clampOutput,
   isTimedOut,
   isTooDeep,
   makeSubCtx,
   restoreRegisters,
   snapshotRegisters,
+  TIMEOUT_MSG,
   toLibCtx,
 } from "./context.ts";
 export type {
   DbAccessor,
+  FunctionFixtureCall,
+  FunctionFixtureEntry,
+  FunctionFixtureImpl,
   EvalContext,
   IterFrame,
   LibEvalContext,
@@ -30,3 +37,7 @@ export { entries, lookup, register } from "./stdlib/index.ts";
 export type { StdlibFn } from "./stdlib/index.ts";
 export { registerSub, lookupSub } from "./stdlib/subRegistry.ts";
 export type { SubHandler } from "./stdlib/subRegistry.ts";
+export {
+  ensureFunctionFixtureSlot,
+  isPureFixtureFunction,
+} from "./function-fixtures.ts";

@@ -1,12 +1,12 @@
 {
-  "version": "5",
+  "version": "4",
   "specifiers": {
     "jsr:@std/assert@0.224": "0.224.0",
     "jsr:@std/fmt@0.224": "0.224.0",
-    "jsr:@std/fs@0.224": "0.224.0",
     "jsr:@std/internal@0.224": "0.224.0",
     "jsr:@std/path@0.224": "0.224.0",
-    "jsr:@ursamu/mushcode@0.7": "0.7.0"
+    "jsr:@ursamu/mushcode@0.7": "0.7.0",
+    "jsr:@ursamu/mushcode@0.7.0": "0.7.0"
   },
   "jsr": {
     "@std/assert@0.224.0": {
@@ -18,13 +18,6 @@
     },
     "@std/fmt@0.224.0": {
       "integrity": "e20e9a2312a8b5393272c26191c0a68eda8d2c4b08b046bad1673148f1d69851"
-    },
-    "@std/fs@0.224.0": {
-      "integrity": "52a5ec89731ac0ca8f971079339286f88c571a4d61686acf75833f03a89d8e69",
-      "dependencies": [
-        "jsr:@std/assert",
-        "jsr:@std/path"
-      ]
     },
     "@std/internal@0.224.0": {
       "integrity": "afc50644f9cdf4495eeb80523a8f6d27226b4b36c45c7c195dfccad4b8509291",

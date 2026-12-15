@@ -126,6 +126,14 @@ register("trigger", async (a, ctx: EvalContext) => {
   return "";
 });
 
+// ── think(message) — private progress/debug text to the enactor ──────────
+// TinyMUX: think() sends a message to the enactor and returns "".
+
+register("think", async (a, ctx: EvalContext) => {
+  ctx.output.send(a[0] ?? "", ctx.actor.id);
+  return "";
+});
+
 // ── textfile / text — MUX help-file display stubs ────────────────────────
 // Full implementation requires file-system access; stubs return empty for
 // compatibility (TinyMUX returns "" on missing file, not an error).

@@ -2,7 +2,12 @@
 import { register } from "./registry.ts";
 import type { EvalContext } from "../context.ts";
 import type { UrsaEvalContext } from "../context.ts";
-import { makeSubCtx, toLibCtx } from "../context.ts";
+import {
+  checkTimedOut,
+  isTooDeep,
+  makeSubCtx,
+  toLibCtx,
+} from "../context.ts";
 import { int, joinList as join, splitList as split } from "./helpers.ts";
 import { random as rngRandom } from "./rng.ts";
 
@@ -400,6 +405,9 @@ async function callUserAttr(
 ): Promise<string> {
   // attr may be "obj/attr" or just "attr" (defaults to executor).
   const uctx = ctx as unknown as UrsaEvalContext;
+  if (isTooDeep(uctx)) return "#-1 TOO DEEP";
+  const timedOut = checkTimedOut(uctx);
+  if (timedOut) return timedOut;
   const parts = attr.split("/");
   const attrName = parts.length > 1 ? parts[1] : parts[0];
   const objId = parts.length > 1
@@ -413,7 +421,8 @@ async function callUserAttr(
   if (!code) return "";
 
   const subCtx = makeSubCtx(uctx, obj, args, false);
-  return uctx._engine.evalString(code, toLibCtx(subCtx));
+  const result = await uctx._engine.evalString(code, toLibCtx(subCtx));
+  return checkTimedOut(uctx) ?? result;
 }
 
 // ── iter context accessors ────────────────────────────────────────────────────

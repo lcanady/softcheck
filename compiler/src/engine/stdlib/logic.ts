@@ -2,7 +2,7 @@
 import { register } from "./registry.ts";
 import type { EvalContext } from "../context.ts";
 import type { UrsaEvalContext } from "../context.ts";
-import { toLibCtx } from "../context.ts";
+import { checkTimedOut, isTooDeep, toLibCtx } from "../context.ts";
 
 // ── helpers ───────────────────────────────────────────────────────────────
 
@@ -100,8 +100,12 @@ async function reeval(str: string, ctx: EvalContext): Promise<string> {
   if (!str) return "";
   try {
     const uctx = ctx as unknown as UrsaEvalContext;
+    if (isTooDeep(uctx)) return "#-1 TOO DEEP";
+    const timedOut = checkTimedOut(uctx);
+    if (timedOut) return timedOut;
     const subCtx: UrsaEvalContext = { ...uctx, depth: uctx.depth + 1 };
-    return await uctx._engine.evalString(str, toLibCtx(subCtx));
+    const result = await uctx._engine.evalString(str, toLibCtx(subCtx));
+    return checkTimedOut(uctx) ?? result;
   } catch {
     return "";
   }
