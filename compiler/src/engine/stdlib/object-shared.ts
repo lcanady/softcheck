@@ -24,9 +24,8 @@ export async function resolveObj(
   if (r.toLowerCase() === "me") return ctx.executor;
   if (r.toLowerCase() === "enactor" || r === "%#") return ctx.actor;
 
-  // Per-eval cache — typed side-channel on EvalContext.
-  const cache = (ctx._objCache ??= new Map<string, IDBObj | null>());
-  if (cache.has(r)) return cache.get(r) ?? null;
+  // No per-eval cache: tel(), set() and friends change objects mid-eval, and
+  // a cached snapshot made loc(#n) report the old room after a tel().
 
   let result: IDBObj | null = null;
   if (r.toLowerCase() === "here") {
@@ -52,6 +51,5 @@ export async function resolveObj(
     result = await ctx.db.queryByName(r);
   }
 
-  cache.set(r, result);
   return result;
 }

@@ -548,7 +548,7 @@ export async function withBridgeAccessor<T>(
   const prev = _activeCtx;
   _activeCtx = ctx;
   try {
-    return await fn(bridgeAccessor);
+    return await fn(bridgeAccessor as Parameters<typeof fn>[0]);
   } finally {
     _activeCtx = prev;
   }

@@ -87,10 +87,12 @@ register("hasattrp", async (a, ctx) => {
   return (await ctx.db.getAttribute(obj, a[1] ?? "")) !== null ? "1" : "0";
 });
 register("lattr", async (a, ctx) => {
-  const obj = await resolveObj(a[0] ?? "me", ctx);
+  const spec = a[0] ?? "me";
+  const sl = spec.indexOf("/");
+  const obj = await resolveObj(sl >= 0 ? spec.slice(0, sl) : spec, ctx);
   if (!obj) return "#-1 NOT FOUND";
   const attrs = await ctx.db.lattr(obj.id);
-  const pat = a[1] ?? "*";
+  const pat = sl >= 0 ? spec.slice(sl + 1) : (a[1] ?? "*");
   if (pat === "*") return attrs.join(" ");
   const re = globRe(pat);
   return attrs.filter((x) => re.test(x)).join(" ");

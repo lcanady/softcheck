@@ -1,6 +1,6 @@
 ---
 name: softcheck
-description: Lint, build, convert to .mux, and unit-test TinyMUX/PennMUSH softcode using the standalone softcode compiler, in-memory SoftcodeWorld fixtures, and Mocha-style BDD test runner. Use when validating .mux/.mush/.txt softcode, diagnosing unbalanced delimiters or missing functions, converting unformatted PennMUSH/GMCCG scripts to .mux, writing unit tests with command fixtures, or declaring fixtures (softcheck.fixtures.json) for server builtins, game @functions, or commands the softcode calls but softcheck doesn't know.
+description: Lint, build, convert to .mux, and unit-test TinyMUX/PennMUSH softcode (for new softcode, write softjs TypeScript; see the softjs skill) using the standalone softcode compiler, in-memory SoftcodeWorld fixtures, and Mocha-style BDD test runner. Use when validating .mux/.mush/.txt softcode, diagnosing unbalanced delimiters or missing functions, converting unformatted PennMUSH/GMCCG scripts to .mux, writing unit tests with command fixtures, or declaring fixtures (softcheck.fixtures.json) for server builtins, game @functions, or commands the softcode calls but softcheck doesn't know.
 ---
 
 # Softcheck
@@ -117,6 +117,13 @@ expect(isStaff.callCount).to.equal(1);
 ```
 
 Fixtures are per-world: nothing leaks between tests, and a world that doesn't declare one gets the real builtin (or the normal `#-1 FUNCTION (...) NOT FOUND`). `world.setUserFn(name, body)` now works the same way.
+
+### 5. Write Softcode in TypeScript (softjs)
+For new game logic, write a `.ts` file in the softjs subset and compile it (see the `softjs` skill):
+
+```bash
+cd ~/softcheck/compiler && deno task js /path/to/thing.ts --out /path/to/thing.mux
+```
 
 ## Rules
 - Always fix real softcode syntax errors (missing `)`, `]`, `}`) with TDD Red-Green-Refactor: write a failing test first, apply the minimal fix, then verify all tests pass.

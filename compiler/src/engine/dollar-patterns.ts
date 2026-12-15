@@ -100,7 +100,7 @@ async function scanObj(
   for (const attr of attrs) {
     if (!attr.name.startsWith("$")) continue;
 
-    const slashIdx = attr.name.indexOf("/", 1);
+    const slashIdx = attr.name.lastIndexOf("/");
     const pattern = slashIdx === -1
       ? attr.name.slice(1)
       : attr.name.slice(1, slashIdx);

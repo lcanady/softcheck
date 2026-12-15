@@ -183,6 +183,12 @@ export class SoftcodeWorld {
 
   public readonly output = new OutputCapture();
   public masterRoomId = "";
+  /**
+   * TinyMUX evaluates what a player types (as that player) before matching
+   * $-commands: "+say [add(1,2)] 100%" arrives as "+say 3 100". Turn this on to
+   * model it; leave it off for servers that pass the text through untouched.
+   */
+  public evalInput = false;
 
   constructor(opts?: { masterRoomId?: string }) {
     if (opts?.masterRoomId) {
@@ -257,6 +263,11 @@ export class SoftcodeWorld {
 
   exit(name: string, opts: Omit<ObjectSpec, "name" | "type"> = {}): IDBObj {
     return this.createObject({ ...opts, name, type: "EXIT" });
+  }
+
+  /** Every object (for exporters such as the softjs SQLite mirror). */
+  allObjects(): IDBObj[] {
+    return [...this.objects.values()].map((r) => this.hydrate(r));
   }
 
   getObject(ref: string): IDBObj | null {
@@ -648,6 +659,14 @@ export class SoftcodeWorld {
       },
     };
 
+    if (this.evalInput && /[[%{\\]/.test(input)) {
+      // A % that starts no substitution just disappears on the server.
+      const cleaned = input.replace(/(?<!\\)%(?![#NnSOPAsopaL!0-9RBTMrtblwqQvVxXcCiI@=[\\%])/g, "");
+      // softcheck's eval would split at ; (a command separator); typed input keeps it.
+      const evaluated = (await this.eval(cleaned.replace(/;/g, "\u0001"), { actor: actorObj, executor: actorObj }))
+        .replace(/\u0001/g, ";");
+      if (!evaluated.startsWith("#-1 Expected")) input = evaluated;
+    }
     const match = await findDollarPattern(rawActor, input, masterId, dollarDb);
     if (match) {
       const executor = this.hydrate(match.obj);
@@ -796,7 +815,8 @@ export class SoftcodeWorld {
       const targetRef = body.slice(0, eq).trim();
       const msg = body.slice(eq + 1);
       const target = await this.resolveTarget(targetRef, actorId, executorId);
-      if (target) this.output.send(msg, target.id);
+      // TinyMUX sends nothing for an empty message (notify_check returns early).
+      if (target && msg !== "") this.output.send(msg, target.id);
     } else if (base === "@emit") {
       const exec = this.objects.get(executorId);
       if (exec?.location) this.output.roomBroadcast(body, exec.location);

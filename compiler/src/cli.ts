@@ -9,6 +9,7 @@ import {
 } from "./builder/index.ts";
 import type { FixtureSpec } from "./builder/index.ts";
 import { addDefaultWorldSetup } from "./fixture/index.ts";
+import { compileJs } from "./js/index.ts";
 import { runSuites, setCliRunnerMode } from "./test/index.ts";
 
 /**
@@ -104,6 +105,10 @@ Fixtures (stand-ins for functions/commands the target server provides):
   "fixtures" scans sources for unknown functions and writes/merges a skeleton
   (default: print to stdout). Existing entries are kept; new ones are null
   stubs listed under "$todo" for the harness to fill in.
+
+  deno task cli check <files.ts...>   type-check + compile + lint softjs files, one line each
+  deno task cli js    <file.ts|file.js> [--out <file.mux>] [--no-check]
+                      compile softjs to softcode (.ts files are type-checked first)
 `);
 }
 
@@ -202,6 +207,94 @@ async function main(): Promise<void> {
     } else {
       console.log(`OK: ${res.directives.length} directives, ${res.diagnostics.length} diagnostics`);
     }
+    return;
+  }
+
+  if (cmd === "check") {
+    // Type-check, compile and lint softjs files; one line per file.
+    if (!rest.length) {
+      console.error("Provide one or more .ts/.js files");
+      Deno.exit(1);
+    }
+    let failed = 0;
+    for (const file of rest.filter((f) => !f.startsWith("--"))) {
+      const problems: string[] = [];
+      if (file.endsWith(".ts")) {
+        const check = await new Deno.Command(Deno.execPath(), {
+          args: ["check", "--quiet", resolve(file)],
+          stdout: "piped",
+          stderr: "piped",
+        }).output();
+        if (!check.success) {
+          problems.push(new TextDecoder().decode(check.stderr).replace(/\x1b\[[0-9;]*m/g, "").trim());
+        }
+      }
+      const res = compileJs(await Deno.readTextFile(resolve(file)), { file: file.split("/").pop() });
+      for (const d of res.diagnostics) {
+        problems.push(`[${d.severity.toUpperCase()}] ${file}:${d.line ?? 0}:${(d.column ?? 0) + 1}: ${d.message}`);
+      }
+      let attrs = 0;
+      if (res.ok) {
+        const built = buildSoftcode(res.mux);
+        attrs = built.directives.length;
+        for (const d of built.diagnostics) {
+          problems.push(`[${d.severity.toUpperCase()}] ${file} compiled${d.attr ? ` (${d.attr})` : ""}: ${d.message}`);
+        }
+        if (!built.ok) res.ok = false;
+      }
+      const bad = !res.ok || problems.some((p) => !p.startsWith("[WARNING]"));
+      if (bad) failed++;
+      console.log(`${bad ? "FAIL" : "ok  "} ${file}${res.ok ? ` (${attrs} directives)` : ""}`);
+      for (const p of problems) console.log("     " + p.split("\n").join("\n     "));
+    }
+    if (failed) Deno.exit(1);
+    return;
+  }
+
+  if (cmd === "js") {
+    const file = rest[0];
+    if (!file) {
+      console.error("Missing input .js file");
+      Deno.exit(1);
+    }
+    // TypeScript sources are type-checked against softjs.d.ts first.
+    if (file.endsWith(".ts") && !rest.includes("--no-check")) {
+      const check = await new Deno.Command(Deno.execPath(), {
+        args: ["check", "--quiet", resolve(file)],
+        stdout: "inherit",
+        stderr: "inherit",
+      }).output();
+      if (!check.success) {
+        console.error(`[ERROR] ${file}: type check failed (use --no-check to compile anyway)`);
+        Deno.exit(1);
+      }
+    }
+    const source = await Deno.readTextFile(resolve(file));
+    const res = compileJs(source, { file: file.split("/").pop() });
+    for (const d of res.diagnostics) {
+      const loc = d.line ? `:${d.line}:${(d.column ?? 0) + 1}` : "";
+      console.error(`[${d.severity.toUpperCase()}] ${file}${loc}: ${d.message}`);
+    }
+    if (!res.ok) Deno.exit(1);
+    // Lint what we produced with the softcode linter too.
+    const built = buildSoftcode(res.mux);
+    for (const d of built.diagnostics) {
+      const attr = d.attr ? ` (${d.attr})` : "";
+      console.error(`[${d.severity.toUpperCase()}] compiled${attr}: ${d.message}`);
+    }
+    const outIdx = rest.indexOf("--out");
+    if (outIdx !== -1 && rest[outIdx + 1]) {
+      // Single-file output is for trying things out; installable softcode comes from
+      // `deno task softjs build`, which only writes after the softcheck tests pass.
+      await Deno.writeTextFile(
+        resolve(rest[outIdx + 1]),
+        `@@ NOT VALIDATED: built without tests. Use \`deno task softjs build\` for anything you install.\n${res.mux}`,
+      );
+      console.log(`Compiled ${file} -> ${rest[outIdx + 1]} (not validated; use softjs build to test and install)`);
+    } else {
+      console.log(res.mux);
+    }
+    if (!built.ok) Deno.exit(1);
     return;
   }
 

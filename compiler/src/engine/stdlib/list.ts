@@ -174,30 +174,35 @@ register("lrand", async (a) => {
 
 // ── set operations ────────────────────────────────────────────────────────
 
+// TinyMUX returns set results sorted (numbers numerically when every item is a
+// number, dbrefs by number, otherwise as text) and without duplicates.
+function setSort(list: string[]): string[] {
+  const num = list.length > 0 && list.every((x) => /^-?\d+(\.\d+)?$/.test(x));
+  const ref = !num && list.length > 0 && list.every((x) => /^#-?\d+$/.test(x));
+  return [...list].sort((x, y) =>
+    num ? Number(x) - Number(y) : ref ? Number(x.slice(1)) - Number(y.slice(1)) : x < y ? -1 : x > y ? 1 : 0
+  );
+}
+function dedupe(list: string[]): string[] {
+  const seen = new Set<string>();
+  return list.filter((x) => (seen.has(x.toLowerCase()) ? false : (seen.add(x.toLowerCase()), true)));
+}
 register("setunion", async (a) => {
   const l1 = split(a[0] ?? "", a[2]);
   const l2 = split(a[1] ?? "", a[2]);
-  const seen = new Set(l1.map((x) => x.toLowerCase()));
-  const out = [...l1];
-  for (const x of l2) {
-    if (!seen.has(x.toLowerCase())) {
-      out.push(x);
-      seen.add(x.toLowerCase());
-    }
-  }
-  return join(out, a[2]);
+  return join(setSort(dedupe([...l1, ...l2])), a[2]);
 });
 register("setinter", async (a) => {
   const l1 = split(a[0] ?? "", a[2]);
   const l2 = split(a[1] ?? "", a[2]);
   const s2 = new Set(l2.map((x) => x.toLowerCase()));
-  return join(l1.filter((x) => s2.has(x.toLowerCase())), a[2]);
+  return join(setSort(dedupe(l1.filter((x) => s2.has(x.toLowerCase())))), a[2]);
 });
 register("setdiff", async (a) => {
   const l1 = split(a[0] ?? "", a[2]);
   const l2 = split(a[1] ?? "", a[2]);
   const s2 = new Set(l2.map((x) => x.toLowerCase()));
-  return join(l1.filter((x) => !s2.has(x.toLowerCase())), a[2]);
+  return join(setSort(dedupe(l1.filter((x) => !s2.has(x.toLowerCase())))), a[2]);
 });
 
 // ── sorting ───────────────────────────────────────────────────────────────
@@ -426,14 +431,15 @@ async function callUserAttr(
 }
 
 // ── iter context accessors ────────────────────────────────────────────────────
-// itext(n) — current item at iter depth n (0 = innermost)
+// itext(n) — current item at iter depth n (0 = innermost, as in TinyMUX)
 // inum(n)  — 1-based position counter at iter depth n (0 = innermost)
+// The evaluator pushes the innermost frame at index 0 ([frame, ...stack]).
 
 register("itext", async (a, ctx) => {
   const uctx = ctx as unknown as UrsaEvalContext;
   const n = int(a[0] ?? "0");
   const stack = uctx.iterStack;
-  const frame = stack[stack.length - 1 - n];
+  const frame = stack[n];
   return frame?.item ?? "";
 });
 
@@ -441,7 +447,7 @@ register("inum", async (a, ctx) => {
   const uctx = ctx as unknown as UrsaEvalContext;
   const n = int(a[0] ?? "0");
   const stack = uctx.iterStack;
-  const frame = stack[stack.length - 1 - n];
+  const frame = stack[n];
   return frame
     ? String((frame as unknown as { index?: number }).index ?? 0)
     : "0";
