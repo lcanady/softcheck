@@ -29,13 +29,17 @@ describe("Mega Installer System (examples/mega-installer.mux)", () => {
       const adminObj = w.getObject("2");
       if (!adminObj) throw new Error("Admin not found");
 
-      // Test evaluation of INSTALL attribute and progress messages
+      // INSTALL returns nothing; think() sends each progress line to the player.
+      w.output.clear();
       const output = await w.eval("[u(MegaInstaller/INSTALL)]", { actor: "2", executor: "2" });
-      expect(output).to.include("Installing... 0");
-      expect(output).to.include("Installing... 25");
-      expect(output).to.include("Installing... 50");
-      expect(output).to.include("Installing... 75");
-      expect(output).to.include("Installing... 100");
+      expect(output).to.equal("");
+      expect(w.output.sentTo("2")).to.eql([
+        "Installing... 0%",
+        "Installing... 25%",
+        "Installing... 50%",
+        "Installing... 75%",
+        "Installing... 100%",
+      ]);
 
       // Test quiet flag setting and clearing
       w.setFlag("2", "quiet");

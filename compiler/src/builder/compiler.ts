@@ -530,7 +530,7 @@ export function buildMegaInstaller(
   const label = opts.progressLabel ?? "Installing";
   const percents = [0, 25, 50, 75, 100] as const;
   const thinks = percents
-    .map((p) => `[think(${label}... ${p}%)]`)
+    .map((p) => `[think(${label}... ${p}%%)]`) // %% is a literal %; a bare %) would escape the paren
     .join("");
   const installBody =
     `[null(set(me,quiet))]${thinks}[null(set(me,!quiet))]`;
